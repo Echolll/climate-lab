@@ -1,0 +1,103 @@
+name: Desktop builds
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'packaging/**'
+      - 'PKGBUILD'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+          - os: windows-2022
+            target: i686-pc-windows-msvc
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            deb: amd64
+          - os: ubuntu-22.04
+            target: i686-unknown-linux-gnu
+            deb: i386
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            deb: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - run: rustup target add ${{ matrix.target }} --toolchain stable
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config
+      - name: Install 32-bit Linux linker
+        if: matrix.deb == 'i386'
+        run: sudo apt-get install -y gcc-multilib
+      - name: Locate Windows SDK resource compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          $rc.DirectoryName >> $env:GITHUB_PATH
+      - run: cargo +stable build --release --locked --target ${{ matrix.target }}
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist
+          Copy-Item "target/${{ matrix.target }}/release/climate-lab.exe" dist/
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: |
+          sh packaging/macos.sh "target/${{ matrix.target }}/release/climate-lab" dist/macos
+          ditto -c -k --keepParent "dist/macos/Climate Lab.app" "dist/climate-lab-${{ matrix.target }}.zip"
+          mv dist/macos "${RUNNER_TEMP}/climate-lab-macos-app"
+      - name: Package Debian
+        if: runner.os == 'Linux'
+        run: |
+          sh packaging/deb.sh "${{ matrix.deb }}" "target/${{ matrix.target }}/release/climate-lab" "dist/climate-lab_0.1.0_${{ matrix.deb }}.deb"
+          install -m755 "target/${{ matrix.target }}/release/climate-lab" dist/climate-lab
+      - uses: actions/upload-artifact@v4
+        with:
+          name: climate-lab-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  arch:
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - run: pacman -Syu --noconfirm --needed git rust pkgconf
+      - uses: actions/checkout@v4
+      - name: Build Arch Linux package
+        run: |
+          useradd --create-home builder
+          install -d -o builder -g builder /tmp/climate-lab
+          cp -a Cargo.toml Cargo.lock build.rs PKGBUILD assets packaging src /tmp/climate-lab/
+          chown -R builder:builder /tmp/climate-lab
+          cd /tmp/climate-lab
+          runuser -u builder -- makepkg --nodeps --noconfirm
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp climate-lab-*.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: climate-lab-arch-x86_64
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error

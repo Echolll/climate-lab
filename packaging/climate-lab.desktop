@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Climate Lab
+Name[ru]=Лабораторная по климату
+Comment[ru]=Анализ температур по метеостанциям
+Exec=climate-lab
+Icon=climate-lab
+Terminal=false
+Categories=Education;Science;
