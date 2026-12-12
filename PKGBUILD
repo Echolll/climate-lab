@@ -1,5 +1,5 @@
 pkgname=climate-lab
-pkgver=0.1.0
+pkgver=$(sed -n 's/^version = "\(.*\)"/\1/p' "$startdir/Cargo.toml")
 pkgrel=1
 pkgdesc='Climate station analysis laboratory'
 arch=('x86_64')

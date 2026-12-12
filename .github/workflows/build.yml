@@ -1,7 +1,15 @@
 name: Desktop builds
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Опубликовать релиз с версией из Cargo.toml (только main)
+        required: true
+        type: boolean
+        default: false
   push:
+    branches: [main]
+    tags: ['v*']
     paths:
       - 'src/**'
       - 'assets/**'
@@ -14,39 +22,63 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_PROFILE_RELEASE_STRIP: debuginfo
+
 jobs:
   build:
+    name: ${{ matrix.platform }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-2022
+          - platform: windows-x64
+            machine: '0x8664'
+            os: windows-2022
             target: x86_64-pc-windows-msvc
-          - os: windows-2022
+          - platform: windows-x86
+            machine: '0x014c'
+            os: windows-2022
             target: i686-pc-windows-msvc
-          - os: macos-15-intel
+          - platform: macos-intel
+            machine: 'x86_64'
+            os: macos-15-intel
             target: x86_64-apple-darwin
-          - os: macos-15
+          - platform: macos-apple-silicon
+            machine: 'arm64'
+            os: macos-15
             target: aarch64-apple-darwin
-          - os: ubuntu-22.04
+          - platform: linux-x64
+            machine: 'X86-64'
+            os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             deb: amd64
-          - os: ubuntu-22.04
+          - platform: linux-x86
+            machine: '80386'
+            os: ubuntu-22.04
             target: i686-unknown-linux-gnu
             deb: i386
-          - os: ubuntu-22.04-arm
+          - platform: linux-arm64
+            machine: 'AArch64'
+            os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
             deb: arm64
     runs-on: ${{ matrix.os }}
+    env:
+      BIN_DIR: target/${{ matrix.target }}/release
+      PACKAGE: climate-lab-${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: rustup update stable --no-self-update
       - run: rustup target add ${{ matrix.target }} --toolchain stable
       - name: Install Linux build tools
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config
+          sudo apt-get install -y pkg-config fonts-liberation2
       - name: Install 32-bit Linux linker
         if: matrix.deb == 'i386'
         run: sudo apt-get install -y gcc-multilib
@@ -57,35 +89,56 @@ jobs:
           $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
           $rc.DirectoryName >> $env:GITHUB_PATH
       - run: cargo +stable build --release --locked --target ${{ matrix.target }}
-      - name: Package Windows
+      - name: Test application and exports
+        if: matrix.deb == 'amd64'
+        run: cargo +stable test --release --locked --target ${{ matrix.target }}
+      - name: Verify Windows executable and package
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $exe = "$env:BIN_DIR/climate-lab.exe"
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path $exe).Path)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne ${{ matrix.machine }}) { throw 'Wrong PE architecture' }
           New-Item -ItemType Directory -Force dist
-          Copy-Item "target/${{ matrix.target }}/release/climate-lab.exe" dist/
-      - name: Package macOS
+          Copy-Item $exe "dist/$env:PACKAGE.exe"
+      - name: Package and verify macOS application
         if: runner.os == 'macOS'
         run: |
-          sh packaging/macos.sh "target/${{ matrix.target }}/release/climate-lab" dist/macos
-          ditto -c -k --keepParent "dist/macos/Climate Lab.app" "dist/climate-lab-${{ matrix.target }}.zip"
-          mv dist/macos "${RUNNER_TEMP}/climate-lab-macos-app"
-      - name: Package Debian
+          mkdir -p dist
+          lipo "$BIN_DIR/climate-lab" -verify_arch ${{ matrix.machine }}
+          sh packaging/macos.sh "$BIN_DIR/climate-lab" "$RUNNER_TEMP"
+          app="$RUNNER_TEMP/Climate Lab.app"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --strict "$app"
+          ditto -c -k --keepParent "$app" "dist/$PACKAGE.zip"
+          unzip -tq "dist/$PACKAGE.zip"
+      - name: Package and verify Linux executable and Debian package
         if: runner.os == 'Linux'
         run: |
-          sh packaging/deb.sh "${{ matrix.deb }}" "target/${{ matrix.target }}/release/climate-lab" "dist/climate-lab_0.1.0_${{ matrix.deb }}.deb"
-          install -m755 "target/${{ matrix.target }}/release/climate-lab" dist/climate-lab
-      - uses: actions/upload-artifact@v4
+          readelf -h "$BIN_DIR/climate-lab" | grep -i 'Machine:.*${{ matrix.machine }}'
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          deb="dist/climate-lab_${version}_${{ matrix.deb }}.deb"
+          sh packaging/deb.sh "${{ matrix.deb }}" "$BIN_DIR/climate-lab" "$deb"
+          test "$(dpkg-deb -f "$deb" Architecture)" = "${{ matrix.deb }}"
+          tar -czf "dist/$PACKAGE.tar.gz" -C "$BIN_DIR" climate-lab
+          tar -tzf "dist/$PACKAGE.tar.gz"
+      - uses: actions/upload-artifact@v7
         with:
-          name: climate-lab-${{ matrix.target }}
+          name: climate-lab-${{ matrix.platform }}
           path: dist/
           if-no-files-found: error
 
   arch:
+    name: arch-linux-x64
+    timeout-minutes: 45
     runs-on: ubuntu-24.04
     container: archlinux:base-devel
     steps:
       - run: pacman -Syu --noconfirm --needed git rust pkgconf
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Build Arch Linux package
         run: |
           useradd --create-home builder
@@ -95,9 +148,57 @@ jobs:
           cd /tmp/climate-lab
           runuser -u builder -- makepkg --nodeps --noconfirm
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          cp climate-lab-*.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
-      - uses: actions/upload-artifact@v4
+          cp climate-lab-*-x86_64.pkg.tar.zst "$GITHUB_WORKSPACE/dist/"
+      - uses: actions/upload-artifact@v7
         with:
           name: climate-lab-arch-x86_64
           path: dist/*.pkg.tar.zst
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: [build, arch]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && inputs.publish)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: climate-lab-release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: climate-lab-*
+          path: dist
+          merge-multiple: true
+      - name: Verify files, calculate SHA-256 and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          args=(--target "$GITHUB_SHA")
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "$tag" ]] || { echo "Expected tag $tag"; exit 1; }
+            args=(--verify-tag)
+          elif git ls-remote --exit-code --tags origin "refs/tags/$tag"; then
+            echo "Tag $tag already exists. Increment the version first."
+            exit 1
+          fi
+          cd dist
+          files=(
+            climate-lab-windows-{x64,x86}.exe
+            climate-lab-macos-{intel,apple-silicon}.zip
+            climate-lab-linux-{x64,x86,arm64}.tar.gz
+            climate-lab_"${version}"_{amd64,i386,arm64}.deb
+            climate-lab-"${version}"-1-x86_64.pkg.tar.zst
+          )
+          for file in "${files[@]}"; do test -s "$file" || { echo "Missing $file"; exit 1; }; done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          gh release create "$tag" "${args[@]}" --repo "$GITHUB_REPOSITORY" \
+            --title "Лабораторная по климату $tag" --notes-file ../packaging/release.md \
+            "${files[@]}" SHA256SUMS.txt

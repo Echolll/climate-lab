@@ -10,7 +10,8 @@ bundle="$2/Climate Lab.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 install -m644 "$root/assets/climate-lab.icns" "$bundle/Contents/Resources/climate-lab.icns"
 install -m755 "$1" "$bundle/Contents/MacOS/climate-lab"
-cat > "$bundle/Contents/Info.plist" <<'EOF'
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml")
+cat > "$bundle/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -20,8 +21,8 @@ cat > "$bundle/Contents/Info.plist" <<'EOF'
     <key>CFBundleIdentifier</key><string>local.climate-lab</string>
     <key>CFBundleName</key><string>Climate Lab</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>${version}</string>
+    <key>CFBundleShortVersionString</key><string>${version}</string>
     <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

@@ -19,10 +19,11 @@ install -Dm755 "$2" "$stage/usr/bin/climate-lab"
 install -Dm644 "$root/packaging/climate-lab.desktop" "$stage/usr/share/applications/climate-lab.desktop"
 install -Dm644 "$root/assets/climate-lab.png" "$stage/usr/share/icons/hicolor/256x256/apps/climate-lab.png"
 mkdir -p "$stage/DEBIAN"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml")
 glibc=$(readelf --version-info "$2" | sed -n 's/.*Name: GLIBC_\([0-9.]*\).*/\1/p' | sort -V | tail -n 1)
 cat > "$stage/DEBIAN/control" <<EOF
 Package: climate-lab
-Version: 0.1.0
+Version: ${version}
 Section: education
 Priority: optional
 Architecture: $1
